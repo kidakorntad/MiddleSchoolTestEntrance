@@ -1,0 +1,711 @@
+import { useState, useEffect, useRef, useMemo } from "react";
+
+/* ── Global CSS ─────────────────────────────────────────────────────────── */
+const injectGlobal = () => {
+  if (document.getElementById("xg")) return;
+  const s = document.createElement("style");
+  s.id = "xg";
+  s.textContent = `
+    @import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Thai:wght@300;400;500;600;700;800&family=Oswald:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+    *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+    html,body{background:#060a0e;color:#dde6ef;font-family:'Noto Sans Thai',sans-serif;min-height:100vh;-webkit-font-smoothing:antialiased}
+    ::-webkit-scrollbar{width:3px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:#1e2d3a;border-radius:2px}
+    button{cursor:pointer;font-family:'Noto Sans Thai',sans-serif;border:none;outline:none}
+    @keyframes fadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+    @keyframes fadeIn{from{opacity:0}to{opacity:1}}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    @keyframes pulse{0%,100%{opacity:1}50%{opacity:.4}}
+    .fu{animation:fadeUp .4s ease both}
+    .fi{animation:fadeIn .25s ease both}
+    .hvr{transition:all .15s ease}
+    .hvr:hover{filter:brightness(1.12);transform:translateY(-1px)}
+    .hvr:active{transform:scale(.97)}
+  `;
+  document.head.appendChild(s);
+};
+injectGlobal();
+
+/* ── Constants ──────────────────────────────────────────────────────────── */
+const EXAM_DATE = new Date("2027-03-27T00:00:00");   // 27 มีนาคม 2570
+const GRID_START = new Date("2026-03-26T00:00:00");  // วันเริ่มนับ box
+
+const SUBJECTS = [
+  { id:"math",     name:"คณิตศาสตร์", short:"คณิต",  icon:"∑", color:"#FF6B35", dim:"#2a1005" },
+  { id:"science",  name:"วิทยาศาสตร์", short:"วิทย์",  icon:"⚗", color:"#3DD9C5", dim:"#072019" },
+  { id:"thai",     name:"ภาษาไทย",    short:"ไทย",   icon:"ก", color:"#F7C59F", dim:"#261505" },
+  { id:"social",   name:"สังคมศึกษา", short:"สังคม", icon:"🌏",color:"#98E8C1", dim:"#082016" },
+  { id:"english",  name:"ภาษาอังกฤษ", short:"ENG",   icon:"E", color:"#74B9FF", dim:"#071526" },
+  { id:"english2", name:"อังกฤษเสริม", short:"ENG+",  icon:"★", color:"#FDA7DF", dim:"#260817" },
+];
+
+const DIFF = {
+  easy:  { label:"ทั่วไป",  stars:1, c:"#3DD9C5" },
+  medium:{ label:"ยากน้อย", stars:2, c:"#FFB347" },
+  hard:  { label:"แข่งขัน", stars:3, c:"#FF6B6B" },
+};
+
+// Exam frequency data per math topic
+const MATH_TOPICS = {
+  "ห.ร.ม./ค.ร.น.": { freq: 18, types: ["หาตัวหารร่วมมาก","หาเลขที่หารแล้วเหลือเศษที่กำหนด","โจทย์ปัญหาห.ร.ม.ค.ร.น."] },
+  "โจทย์ปัญหา": { freq: 22, types: ["นับหัวนับขาไก่+หมู","อายุ","จำนวนที่ต้องหา"] },
+  "ร้อยละ/ดอกเบี้ย": { freq: 20, types: ["กำไร-ขาดทุน","ดอกเบี้ย","ลดราคา","ภาษี"] },
+  "สมการ": { freq: 15, types: ["สมการเชิงเส้น","จำนวนคู่เรียงกัน","โจทย์ 2 ตัวแปร"] },
+  "เรขาคณิต": { freq: 14, types: ["พื้นที่สี่เหลี่ยม","เส้นทแยงมุม","ปริมาตรทรงกระบอก"] },
+  "ตัวประกอบ/จำนวนเฉพาะ": { freq: 11, types: ["นับตัวประกอบ","จำนวนเฉพาะในช่วง","การแยกตัวประกอบ"] },
+};
+
+const MATH_PROMPT = `You are a Thai Grade 6→7 math entrance exam expert for โพธิสารพิทยากร and สาธิตบ้านสมเด็จเจ้าพระยา.
+
+Create exactly 10 multiple-choice math questions. Distribution: easy=5, medium=3, hard=2.
+
+REAL EXAM TOPICS (use these): ห.ร.ม./ค.ร.น., โจทย์ปัญหา (ไก่+หมูนับหัวขา/อายุ), ร้อยละ/ดอกเบี้ย, สมการ (3(x+2)-2(x-1)=20 style), เรขาคณิต (เส้นทแยงมุม/พื้นที่/ปริมาตร), ตัวประกอบ
+
+For EACH question's explanation field, provide ALL of:
+1. วิธีหลัก: step-by-step solution
+2. วิธีลัด: shortcut/trick if any
+3. แนวคิดทางเลือก: alternate approach
+4. หัวข้อ: topic name (e.g. "ห.ร.ม./ค.ร.น.")
+5. ออกสอบบ่อย: X% (pick from realistic 11-22%)
+6. รูปแบบที่มักออก: list 2-3 variants of this topic
+
+Output ONLY raw JSON array:
+[{"id":1,"difficulty":"easy","question":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":"A","topic":"ห.ร.ม./ค.ร.น.","explanation":"วิธีหลัก: ...\nวิธีลัด: ...\nแนวคิดทางเลือก: ...\nออกสอบบ่อย: 18%\nรูปแบบที่มักออก: ..."}]`;
+
+const OTHER_PROMPT = (subj) => `You are an expert for Thai ม.1 entrance exams at โพธิสารพิทยากร and สาธิตบ้านสมเด็จเจ้าพระยา.
+Subject: ${subj.name} (${subj.id})
+
+PATTERNS:
+${subj.id==="science"?"ตัวแปรต้น/ตาม/ควบคุม, hypothesis, photosynthesis/osmosis/ecosystem, วงจรไฟฟ้า, ห่วงโซ่อาหาร":""}
+${subj.id==="english"?"If-Clause Type1/2, Passive Voice, Error Identification, Reading+Inference, academic vocab":""}
+${subj.id==="english2"?"Complex grammar, advanced reading, sentence transformation, idioms, advanced vocab IEP-level":""}
+${subj.id==="thai"?"คำพ้อง/ไวพจน์, คำยืมบาลี-สันสกฤต, ชนิดคำ, บทกลอน, ระดับภาษา, สำนวน":""}
+${subj.id==="social"?"สุโขทัย-อยุธยา-ธนบุรี-รัตนโกสินทร์, แผนที่/ภูมิประเทศ, รัฐธรรมนูญ, เศรษฐกิจพอเพียง":""}
+
+Distribution: easy=5, medium=3, hard=2.
+Each explanation must include:
+- หัวข้อ: topic name
+- ออกสอบบ่อย: X%
+- รูปแบบที่มักออก: 2-3 variants
+- คำอธิบาย: clear answer explanation
+
+Output ONLY raw JSON array:
+[{"id":1,"difficulty":"easy","question":"...","options":["A. ...","B. ...","C. ...","D. ..."],"answer":"A","topic":"...","explanation":"หัวข้อ: ...\nออกสอบบ่อย: ...%\nรูปแบบที่มักออก: ...\nคำอธิบาย: ..."}]`;
+
+/* ── Storage ────────────────────────────────────────────────────────────── */
+const KEY = "m1_v5";
+const loadDB = () => { try { return JSON.parse(localStorage.getItem(KEY)) || null; } catch { return null; } };
+const saveDB = d => localStorage.setItem(KEY, JSON.stringify(d));
+const mkDB = () => ({
+  totalSessions: 0,
+  dayPerf: {},      // { "2026-03-26": { pct: 85, subjects: {math:90, science:70} } }
+  stats: Object.fromEntries(SUBJECTS.map(s => [s.id, {
+    sessions:0, totalQ:0, correct:0, history:[], wrongLog:[], mathReview:[]
+  }])),
+});
+
+/* ── Helpers ────────────────────────────────────────────────────────────── */
+const toKey = d => d.toISOString().slice(0,10);
+const today = () => toKey(new Date());
+
+const daysBetween = (a, b) => Math.floor((b - a) / 86400000);
+
+const getBoxColor = (perf, isPast, isToday) => {
+  if (!isPast && !isToday) return "#0d1319"; // future
+  if (isPast || isToday) {
+    if (perf === undefined) return "#1a0a0a"; // no data → X
+    if (perf >= 81) return "#1a5c2a";   // dark green
+    if (perf >= 71) return "#2d8a3e";   // light green
+    if (perf >= 61) return "#0e3d6e";   // dark blue
+    if (perf >= 51) return "#1a5c8a";   // light blue
+    return "#8a3a0e";                   // orange
+  }
+  return "#0d1319";
+};
+
+const fmt = s => `${String(Math.floor(s/60)).padStart(2,"0")}:${String(s%60).padStart(2,"0")}`;
+const pct = (c,t) => t>0 ? Math.round(c/t*100) : null;
+
+/* ── Math timer: starts 600s (10min), decreases daily over 90 days to 300s (5min) ── */
+const getMathTimePerQ = () => {
+  const start = new Date("2026-03-26");
+  const now = new Date();
+  const daysPassed = Math.max(0, Math.min(90, daysBetween(start, now)));
+  return Math.round(600 - (daysPassed / 90) * 300); // 600→300 over 90 days
+};
+
+/* ── Components ────────────────────────────────────────────────────────── */
+const Sec = ({children, style}) => (
+  <div style={{fontFamily:"'Oswald'",fontSize:10,letterSpacing:3,color:"#2e4a5a",textTransform:"uppercase",padding:"18px 0 8px",...style}}>{children}</div>
+);
+
+const Tag = ({children, color="#3DD9C5"}) => (
+  <span style={{display:"inline-block",background:color+"1a",border:`1px solid ${color}40`,borderRadius:20,padding:"3px 10px",fontSize:11,color,fontWeight:600}}>{children}</span>
+);
+
+/* ── Main App ───────────────────────────────────────────────────────────── */
+export default function App() {
+  const [page, setPage] = useState("home");
+  const [db, setDB] = useState(() => loadDB() || mkDB());
+  const [subj, setSubj] = useState(null);
+  const [qs, setQs] = useState([]);
+  const [qi, setQi] = useState(0);
+  const [ans, setAns] = useState({});
+  const [exp, setExp] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+  const [time, setTime] = useState(900);
+  const [tOn, setTOn] = useState(false);
+  const [lastScore, setLastScore] = useState(0);
+  const [reviewQ, setReviewQ] = useState(null); // math review question
+  const tRef = useRef();
+
+  useEffect(() => { saveDB(db); }, [db]);
+
+  useEffect(() => {
+    if (tOn && time > 0) { tRef.current = setTimeout(() => setTime(t => t-1), 1000); }
+    else if (time === 0 && tOn) { setTOn(false); doFinish(); }
+    return () => clearTimeout(tRef.current);
+  }, [tOn, time]);
+
+  const getSt = id => db.stats?.[id] || { sessions:0, totalQ:0, correct:0, history:[], wrongLog:[], mathReview:[] };
+
+  /* countdown */
+  const msLeft = useMemo(() => {
+    const now = new Date();
+    return Math.max(0, EXAM_DATE - now);
+  }, []);
+  const daysLeft = Math.floor(msLeft / 86400000);
+  const hoursLeft = Math.floor((msLeft % 86400000) / 3600000);
+
+  /* grid boxes (365) */
+  const gridBoxes = useMemo(() => {
+    const boxes = [];
+    const todayStr = today();
+    for (let i = 0; i < 365; i++) {
+      const d = new Date(GRID_START);
+      d.setDate(d.getDate() + i);
+      const k = toKey(d);
+      const isPast = k < todayStr;
+      const isToday = k === todayStr;
+      const perf = db.dayPerf?.[k]?.pct;
+      boxes.push({ key: k, isPast, isToday, perf, day: i+1 });
+    }
+    return boxes;
+  }, [db.dayPerf]);
+
+  /* 7-day trend per subject */
+  const trend7 = useMemo(() => {
+    const result = {};
+    SUBJECTS.forEach(s => {
+      const h = getSt(s.id).history || [];
+      // get last 7 entries
+      const last7 = h.slice(-7);
+      if (last7.length < 2) { result[s.id] = null; return; }
+      const firstHalf = last7.slice(0, Math.floor(last7.length/2));
+      const secondHalf = last7.slice(Math.floor(last7.length/2));
+      const avg = arr => arr.reduce((a,x) => a + Math.round(x.s/x.t*100), 0) / arr.length;
+      const diff = avg(secondHalf) - avg(firstHalf);
+      result[s.id] = { diff: Math.round(diff), last: Math.round(avg(secondHalf)) };
+    });
+    // overall
+    const allH = SUBJECTS.flatMap(s => getSt(s.id).history || []).sort((a,b) => (a.d||"").localeCompare(b.d||""));
+    const last7all = allH.slice(-7);
+    if (last7all.length >= 2) {
+      const fh = last7all.slice(0, Math.floor(last7all.length/2));
+      const sh = last7all.slice(Math.floor(last7all.length/2));
+      const avg = arr => arr.reduce((a,x) => a + Math.round(x.s/x.t*100), 0) / arr.length;
+      result["all"] = { diff: Math.round(avg(sh) - avg(fh)), last: Math.round(avg(sh)) };
+    } else { result["all"] = null; }
+    return result;
+  }, [db]);
+
+  /* start exam */
+  const doStart = async (s) => {
+    setSubj(s); setPage("exam"); setLoading(true); setErr("");
+    setAns({}); setQi(0); setExp(false);
+    try {
+      const prompt = s.id === "math" ? MATH_PROMPT : OTHER_PROMPT(s);
+      const r = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "anthropic-dangerous-direct-browser-access": "true" },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-5", max_tokens: 5000, system: prompt,
+          messages: [{ role: "user", content: `สร้าง 10 ข้อ วิชา ${s.name} easy=5 medium=3 hard=2 แนวข้อสอบจริง 2563-2568 JSON only` }],
+        }),
+      });
+      if (!r.ok) { const e = await r.json().catch(()=>({})); throw new Error(`API ${r.status}: ${e?.error?.message||r.statusText}`); }
+      const d = await r.json();
+      const raw = d.content[0].text.trim().replace(/```json|```/g,"").trim();
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed) || !parsed.length) throw new Error("รูปแบบข้อมูลผิด");
+      setQs(parsed);
+      const t = s.id === "math" ? getMathTimePerQ() * 10 : 900;
+      setTime(t); setTOn(true);
+      setLoading(false);
+    } catch(e) {
+      console.error(e);
+      setErr("โหลดไม่ได้: " + e.message);
+      setLoading(false); setPage("home");
+    }
+  };
+
+  const doAnswer = letter => { if (ans[qi]) return; setAns(p => ({...p,[qi]:letter})); setExp(true); };
+
+  const doNext = () => {
+    if (qi < qs.length-1) { setQi(c => c+1); setExp(false); }
+    else doFinish();
+  };
+
+  const doFinish = () => {
+    setTOn(false); clearTimeout(tRef.current);
+    const sc = qs.reduce((a,q,i) => a+(ans[i]===q.answer?1:0), 0);
+    const p = Math.round(sc/qs.length*100);
+    setLastScore(sc);
+    const todayKey = today();
+    setDB(prev => {
+      const next = JSON.parse(JSON.stringify(prev));
+      if (!next.stats) next.stats = {};
+      const st = next.stats[subj.id] || { sessions:0, totalQ:0, correct:0, history:[], wrongLog:[], mathReview:[] };
+      st.sessions++; st.totalQ += qs.length; st.correct += sc;
+      st.history = [...(st.history||[]).slice(-29), { s:sc, t:qs.length, d:todayKey }];
+      // wrong log
+      qs.forEach((q,i) => {
+        if (ans[i] !== q.answer) {
+          st.wrongLog = [{ q:q.question, ya:ans[i]||"—", ca:q.answer, exp:q.explanation, diff:q.difficulty, topic:q.topic||"—", date:todayKey }, ...(st.wrongLog||[]).slice(0,49)];
+        }
+      });
+      // math review bank
+      if (subj.id === "math") {
+        const newEntries = qs.map((q,i) => ({ ...q, yourAnswer: ans[i]||"—", correct: ans[i]===q.answer, date: todayKey }));
+        st.mathReview = [...newEntries, ...(st.mathReview||[]).slice(0,99)];
+      }
+      next.stats[subj.id] = st;
+      next.totalSessions = (prev.totalSessions||0) + 1;
+      // update dayPerf
+      if (!next.dayPerf) next.dayPerf = {};
+      const existing = next.dayPerf[todayKey] || { pct:0, subjects:{}, count:0 };
+      existing.subjects[subj.id] = p;
+      const vals = Object.values(existing.subjects);
+      existing.pct = Math.round(vals.reduce((a,v)=>a+v,0)/vals.length);
+      existing.count = (existing.count||0)+1;
+      next.dayPerf[todayKey] = existing;
+      return next;
+    });
+    setPage("result");
+  };
+
+  /* ════════════════════════════════════════════════════
+     PAGE: HOME
+  ════════════════════════════════════════════════════ */
+  if (page === "home") return (
+    <div style={{ minHeight:"100vh", background:"#060a0e", paddingBottom:50 }}>
+
+      {/* Header brand */}
+      <div style={{ background:"linear-gradient(160deg,#0c1420 0%,#060a0e 55%)", padding:"28px 16px 16px", borderBottom:"1px solid #111a24" }}>
+        <div style={{ display:"flex", alignItems:"center", gap:12 }}>
+          <div style={{ width:42, height:42, background:"linear-gradient(135deg,#FF6B35,#cc3d00)", borderRadius:11, display:"flex", alignItems:"center", justifyContent:"center", fontFamily:"'Oswald'", fontWeight:700, fontSize:18, color:"#fff", flexShrink:0 }}>M1</div>
+          <div>
+            <div style={{ fontFamily:"'Oswald'", fontSize:15, letterSpacing:3, color:"#FF6B35", textTransform:"uppercase" }}>โพธิสาร & สาธิตบ้านสมเด็จ</div>
+            <div style={{ fontSize:11, color:"#1e3040", marginTop:1 }}>AI Exam Trainer · แนวข้อสอบจริง 2563–2568</div>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ padding:"0 16px" }}>
+
+        {/* ── Countdown ────────────────────────────────── */}
+        <div className="fu" style={{ marginTop:16, background:"linear-gradient(135deg,#0e1c10,#060a0e)", border:"1px solid #1a3a20", borderRadius:16, padding:"20px 18px" }}>
+          <div style={{ fontSize:11, color:"#2a6030", fontFamily:"'Oswald'", letterSpacing:2, textTransform:"uppercase", marginBottom:10 }}>⏳ นับถอยหลังสู่วันสอบจริง</div>
+          <div style={{ display:"flex", alignItems:"baseline", gap:8 }}>
+            <span style={{ fontFamily:"'Oswald'", fontSize:52, fontWeight:700, color:"#4ade80", lineHeight:1 }}>{daysLeft.toLocaleString()}</span>
+            <span style={{ fontSize:14, color:"#2a6030" }}>วัน</span>
+            <span style={{ fontFamily:"'JetBrains Mono'", fontSize:22, color:"#3a8a50", marginLeft:4 }}>{String(hoursLeft).padStart(2,"0")}h</span>
+          </div>
+          <div style={{ fontSize:11, color:"#1e4a28", marginTop:6 }}>วันสอบ: 27 มีนาคม 2570 (ปีการศึกษา 2570)</div>
+        </div>
+
+        {/* ── Year Grid (365 boxes) ─────────────────────── */}
+        <Sec>📅 PROGRESS GRID — ปีการศึกษา 2569</Sec>
+        <div style={{ background:"#0a1018", border:"1px solid #111a24", borderRadius:14, padding:"14px 12px" }}>
+          {/* Legend */}
+          <div style={{ display:"flex", flexWrap:"wrap", gap:8, marginBottom:10 }}>
+            {[["#1a5c2a","81–100%"],["#2d8a3e","71–80%"],["#0e3d6e","61–70%"],["#1a5c8a","51–60%"],["#8a3a0e","<50%"],["#1a0a0a","✕ ไม่ได้ทำ"],["#0d1319","อนาคต"]].map(([c,l])=>(
+              <div key={l} style={{ display:"flex", alignItems:"center", gap:4 }}>
+                <div style={{ width:10, height:10, borderRadius:2, background:c, border:"1px solid #222" }}/>
+                <span style={{ fontSize:9, color:"#2e4050" }}>{l}</span>
+              </div>
+            ))}
+          </div>
+          {/* Grid */}
+          <div style={{ display:"flex", flexWrap:"wrap", gap:2 }}>
+            {gridBoxes.map(box => {
+              const c = getBoxColor(box.perf, box.isPast, box.isToday);
+              const noData = (box.isPast || box.isToday) && box.perf === undefined;
+              return (
+                <div key={box.key} title={`${box.key}${box.perf!==undefined?" · "+box.perf+"%":""}`}
+                  style={{ width:9, height:9, borderRadius:1.5, background:c, border: box.isToday ? "1.5px solid #4ade80" : "1px solid #111820",
+                    display:"flex", alignItems:"center", justifyContent:"center", fontSize:5, color:"#FF6B6B", flexShrink:0 }}>
+                  {noData ? "×" : ""}
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ fontSize:10, color:"#1e3040", marginTop:8 }}>วันที่ผ่านไปแล้ว: {gridBoxes.filter(b=>b.isPast||b.isToday).length} / 365 วัน</div>
+        </div>
+
+        {/* ── 7-day Trend Dashboard ─────────────────────── */}
+        <Sec>📊 อัตราการเปลี่ยนแปลงคะแนน 7 วันล่าสุด</Sec>
+        <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+          {/* Overall */}
+          {(() => {
+            const t = trend7["all"];
+            const c = !t ? "#3a5a6a" : t.diff > 0 ? "#3DD9C5" : t.diff < 0 ? "#FF6B6B" : "#7a9ab0";
+            return (
+              <div style={{ background:"#0a1018", border:`1px solid ${c}30`, borderRadius:12, padding:"12px 14px", display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+                <div>
+                  <div style={{ fontSize:12, color:"#5a8a9a", fontWeight:600 }}>รวมทุกวิชา</div>
+                  <div style={{ fontSize:11, color:"#2a4050", marginTop:2 }}>{t ? `ล่าสุด ${t.last}%` : "ยังไม่มีข้อมูล"}</div>
+                </div>
+                <div style={{ textAlign:"right" }}>
+                  {t ? <div style={{ fontFamily:"'Oswald'", fontSize:22, fontWeight:700, color:c }}>{t.diff > 0 ? "+" : ""}{t.diff}%</div> : <div style={{ color:"#2a4050", fontSize:13 }}>—</div>}
+                  {t && <div style={{ fontSize:10, color:c }}>{t.diff > 0 ? "▲ พัฒนา" : t.diff < 0 ? "▼ ลดลง" : "── คงที่"}</div>}
+                </div>
+              </div>
+            );
+          })()}
+          {/* Per subject */}
+          <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8 }}>
+            {SUBJECTS.map(s => {
+              const t = trend7[s.id];
+              const c = !t ? "#1a2a3a" : t.diff > 0 ? "#3DD9C5" : t.diff < 0 ? "#FF6B6B" : "#7a9ab0";
+              return (
+                <div key={s.id} style={{ background:s.dim, border:`1px solid ${s.color}22`, borderRadius:11, padding:"10px 12px", display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+                  <div>
+                    <div style={{ fontSize:11, color:s.color, fontWeight:700 }}>{s.short}</div>
+                    {t && <div style={{ fontSize:10, color:"#2a4050", marginTop:1 }}>{t.last}%</div>}
+                  </div>
+                  <div style={{ fontFamily:"'Oswald'", fontSize:18, fontWeight:700, color:c }}>{t ? (t.diff>0?"+":"")+t.diff+"%" : "—"}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ── Subject Buttons ───────────────────────────── */}
+        <Sec>📚 เลือกวิชา — เริ่มทำข้อสอบ</Sec>
+        {err && <div style={{ margin:"0 0 10px", padding:"10px 14px", background:"#2a0e0e", border:"1px solid #FF6B6B50", borderRadius:10, color:"#FF6B6B", fontSize:12 }}>{err}</div>}
+        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:9 }}>
+          {SUBJECTS.map(s => {
+            const st = getSt(s.id);
+            const acc = pct(st.correct, st.totalQ);
+            return (
+              <button key={s.id} className="hvr" onClick={() => doStart(s)}
+                style={{ background:s.dim, border:`1.5px solid ${s.color}40`, borderRadius:14, padding:"16px 10px", display:"flex", flexDirection:"column", alignItems:"center", gap:6, color:s.color }}>
+                <span style={{ fontSize:22, fontFamily:"'Oswald'", fontWeight:700 }}>{s.icon}</span>
+                <span style={{ fontSize:12, fontWeight:700 }}>{s.short}</span>
+                <span style={{ fontSize:10, color: acc!==null ? (acc>=80?"#3DD9C5":acc>=60?"#FFB347":"#FF6B6B") : "#1e3040" }}>
+                  {acc !== null ? acc+"%" : "เริ่มเลย"}
+                </span>
+                {s.id === "math" && <span style={{ fontSize:9, color:"#3a5060" }}>{Math.round(getMathTimePerQ()/60)}min/ข้อ</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* ── Math Review Button ────────────────────────── */}
+        {(getSt("math").mathReview||[]).length > 0 && (
+          <>
+            <Sec>🎓 คณิตศาสตร์ — ทบทวนโจทย์ที่เคยทำ</Sec>
+            <button className="hvr" onClick={() => setPage("mathreview")}
+              style={{ width:"100%", background:"#2a1005", border:"1.5px solid #FF6B3550", borderRadius:14, padding:"16px", display:"flex", alignItems:"center", justifyContent:"space-between", color:"#FF6B35" }}>
+              <div>
+                <div style={{ fontWeight:700, fontSize:14 }}>📖 บทเรียนจากโจทย์จริง</div>
+                <div style={{ fontSize:11, color:"#5a3020", marginTop:3 }}>{(getSt("math").mathReview||[]).length} โจทย์ · เฉลยเต็ม + วิธีลัด</div>
+              </div>
+              <span style={{ fontSize:20 }}>→</span>
+            </button>
+          </>
+        )}
+
+      </div>
+    </div>
+  );
+
+  /* ════════════════════════════════════════════════════
+     PAGE: EXAM (loading)
+  ════════════════════════════════════════════════════ */
+  if (page === "exam" && loading) return (
+    <div style={{ minHeight:"100vh", background:"#060a0e", display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:20 }}>
+      <div style={{ width:52, height:52, border:"3px solid #1a2530", borderTop:`3px solid ${subj?.color||"#FF6B35"}`, borderRadius:"50%", animation:"spin .8s linear infinite" }}/>
+      <div style={{ textAlign:"center" }}>
+        <div style={{ fontWeight:700, fontSize:16, color:"#dde6ef" }}>AI กำลังสร้างข้อสอบ</div>
+        <div style={{ fontSize:12, color:"#2e4050", marginTop:5 }}>{subj?.name} · แนวข้อสอบจริง 2563–2568</div>
+        {subj?.id === "math" && <div style={{ fontSize:11, color:"#FF6B35", marginTop:4 }}>⏱ เวลา {Math.round(getMathTimePerQ()/60)} นาที/ข้อ (ลดลงทุกวัน)</div>}
+      </div>
+    </div>
+  );
+
+  /* ════════════════════════════════════════════════════
+     PAGE: EXAM (questions)
+  ════════════════════════════════════════════════════ */
+  if (page === "exam" && !loading) {
+    const q = qs[qi]; if (!q) return null;
+    const answered = ans[qi];
+    const d = DIFF[q.difficulty] || DIFF.easy;
+    const timePer = subj?.id === "math" ? getMathTimePerQ() : 90;
+    const totalTime = timePer * qs.length;
+    const timeWarn = time < timePer; // less than 1 question time left
+
+    return (
+      <div style={{ minHeight:"100vh", background:"#060a0e", paddingBottom:40 }}>
+        {/* Sticky header */}
+        <div style={{ position:"sticky", top:0, zIndex:10, background:"rgba(6,10,14,.97)", backdropFilter:"blur(12px)", borderBottom:"1px solid #111a24", padding:"11px 16px" }}>
+          <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
+            <div style={{ display:"flex", alignItems:"center", gap:9 }}>
+              <button onClick={() => { setTOn(false); setPage("home"); }} style={{ background:"#111a24", borderRadius:8, padding:"5px 10px", fontSize:12, color:"#5a7a8a" }}>← ออก</button>
+              <span style={{ color:subj.color, fontWeight:700, fontSize:13 }}>{subj.name}</span>
+            </div>
+            <div style={{ fontFamily:"'JetBrains Mono'", fontSize:17, fontWeight:500, color: timeWarn ? "#FF6B6B" : "#3DD9C5", animation: time<60 ? "pulse 1s infinite" : "none" }}>
+              ⏱ {fmt(time)}
+            </div>
+          </div>
+          <div style={{ marginTop:7, display:"flex", alignItems:"center", gap:7 }}>
+            <div style={{ flex:1, height:2.5, background:"#111a24", borderRadius:2, overflow:"hidden" }}>
+              <div style={{ height:"100%", width:`${((qi+1)/qs.length)*100}%`, background:`linear-gradient(90deg,${subj.color}50,${subj.color})`, transition:"width .3s" }}/>
+            </div>
+            <span style={{ fontSize:10, color:"#2e4050", flexShrink:0 }}>{qi+1}/{qs.length}</span>
+          </div>
+        </div>
+
+        <div style={{ padding:"14px 16px" }}>
+          <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:12 }}>
+            <Tag color={d.c}>{"★".repeat(d.stars)}{"☆".repeat(3-d.stars)} {d.label}</Tag>
+            {q.topic && <Tag color="#6a8aaa">📌 {q.topic}</Tag>}
+          </div>
+
+          <div className="fi" style={{ background:"#0c1319", border:"1px solid #141e2a", borderRadius:15, padding:"18px", marginBottom:12 }}>
+            <div style={{ fontSize:15, color:"#cddae6", fontWeight:500, lineHeight:1.9 }}>{q.question}</div>
+          </div>
+
+          <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+            {q.options.map(opt => {
+              const lt = opt.charAt(0);
+              const isA = !!answered, isSel = answered===lt, isC = lt===q.answer;
+              let bg="#0c1319", bdr="#141e2a", tc="#9ab8cc";
+              if (isA) { if(isC){bg="#08201a";bdr="#3DD9C5";tc="#3DD9C5";} else if(isSel){bg="#280c0c";bdr="#FF6B6B";tc="#FF6B6B";} }
+              return (
+                <button key={lt} onClick={() => doAnswer(lt)}
+                  style={{ background:bg, border:`1px solid ${bdr}`, borderRadius:11, padding:"13px 14px", display:"flex", alignItems:"center", gap:10, color:tc, textAlign:"left", transition:"all .15s" }}>
+                  <span style={{ width:28, height:28, borderRadius:7, background:isA&&isC?"#3DD9C5":isA&&isSel?"#FF6B6B":"#141e2a", color:"#fff", display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700, fontSize:12, flexShrink:0 }}>{lt}</span>
+                  <span style={{ flex:1, fontSize:14, lineHeight:1.6 }}>{opt.slice(3)}</span>
+                  {isA&&isC&&<span>✓</span>}
+                  {isA&&isSel&&!isC&&<span>✗</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Explanation — rich for math */}
+          {exp && (
+            <div className="fu" style={{ background:"#080f16", border:"1px solid #1a3040", borderRadius:12, padding:"14px 15px", marginTop:12 }}>
+              {subj?.id === "math" ? (
+                <MathExplanation text={q.explanation} topic={q.topic} />
+              ) : (
+                <>
+                  <div style={{ fontSize:11, color:"#3DD9C5", fontWeight:700, marginBottom:6 }}>💡 เฉลยและหัวข้อ</div>
+                  <div style={{ fontSize:12, color:"#7a9aaa", lineHeight:1.9, whiteSpace:"pre-wrap" }}>{q.explanation}</div>
+                </>
+              )}
+            </div>
+          )}
+
+          {answered && (
+            <button className="hvr" onClick={doNext}
+              style={{ marginTop:14, width:"100%", background:`linear-gradient(135deg,${subj.color}aa,${subj.color})`, border:"none", borderRadius:13, padding:"15px", color:"#fff", fontWeight:700, fontSize:15 }}>
+              {qi < qs.length-1 ? "ข้อถัดไป →" : "ดูผลลัพธ์ →"}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  /* ════════════════════════════════════════════════════
+     PAGE: RESULT
+  ════════════════════════════════════════════════════ */
+  if (page === "result") {
+    const p = Math.round(lastScore/qs.length*100);
+    const gc = p>=80?"#3DD9C5":p>=60?"#FFB347":"#FF6B6B";
+    const grade = p>=90?"S":p>=80?"A":p>=70?"B":p>=60?"C":"D";
+    return (
+      <div style={{ minHeight:"100vh", background:"#060a0e", paddingBottom:40 }}>
+        <div style={{ textAlign:"center", padding:"40px 20px 24px", background:`radial-gradient(ellipse 50% 25% at 50% 0%,${gc}10,transparent 70%)` }}>
+          <div style={{ fontFamily:"'Oswald'", fontSize:80, fontWeight:700, color:gc, lineHeight:1 }}>{grade}</div>
+          <div style={{ fontFamily:"'Oswald'", fontSize:38, color:"#dde6ef", marginTop:2 }}>{lastScore}/{qs.length}</div>
+          <div style={{ fontSize:14, color:gc, marginTop:6 }}>{p>=80?"🎉 ยอดเยี่ยม!":p>=60?"👍 ผ่านเกณฑ์":"💪 ต้องฝึกเพิ่ม"}</div>
+          <div style={{ fontSize:11, color:"#2e4050", marginTop:4 }}>{subj?.name}</div>
+        </div>
+        <div style={{ padding:"0 16px" }}>
+          <Sec>ทบทวนทุกข้อ</Sec>
+          <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+            {qs.map((q,i) => {
+              const ok = ans[i] === q.answer;
+              return (
+                <div key={i} style={{ background:"#0c1319", border:`1px solid ${ok?"#3DD9C530":"#FF6B6B30"}`, borderLeft:`3px solid ${ok?"#3DD9C5":"#FF6B6B"}`, borderRadius:12, padding:"12px 14px" }}>
+                  <div style={{ display:"flex", gap:9 }}>
+                    <span style={{ color:ok?"#3DD9C5":"#FF6B6B", fontWeight:700, fontSize:13, flexShrink:0 }}>{i+1}.</span>
+                    <div style={{ flex:1 }}>
+                      <div style={{ fontSize:12, color:"#5a7a8a", lineHeight:1.7 }}>{q.question.slice(0,100)}{q.question.length>100?"…":""}</div>
+                      {!ok && <div style={{ fontSize:11, color:"#FF6B6B", marginTop:3 }}>ตอบ: {ans[i]||"—"} · เฉลย: <b>{q.answer}</b></div>}
+                      {subj?.id === "math" && <div style={{ marginTop:6 }}><MathExplanation text={q.explanation} topic={q.topic} compact /></div>}
+                    </div>
+                    <span style={{ flexShrink:0 }}>{ok?"✓":"✗"}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ display:"flex", gap:9, marginTop:18 }}>
+            <button className="hvr" onClick={() => doStart(subj)} style={{ flex:1, background:`${subj?.color}aa`, border:"none", borderRadius:13, padding:"15px", color:"#fff", fontWeight:700, fontSize:14 }}>🔄 ทำใหม่</button>
+            <button className="hvr" onClick={() => setPage("home")} style={{ flex:1, background:"#0c1319", border:"1px solid #141e2a", borderRadius:13, padding:"15px", color:"#5a7a8a", fontWeight:600, fontSize:14 }}>🏠 หน้าหลัก</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  /* ════════════════════════════════════════════════════
+     PAGE: MATH REVIEW
+  ════════════════════════════════════════════════════ */
+  if (page === "mathreview") {
+    const reviews = getSt("math").mathReview || [];
+    return (
+      <div style={{ minHeight:"100vh", background:"#060a0e", paddingBottom:50 }}>
+        <div style={{ position:"sticky", top:0, zIndex:10, background:"rgba(6,10,14,.97)", backdropFilter:"blur(12px)", borderBottom:"1px solid #111a24", padding:"12px 16px", display:"flex", alignItems:"center", gap:12 }}>
+          <button onClick={() => setPage("home")} style={{ background:"#111a24", borderRadius:8, padding:"5px 10px", fontSize:12, color:"#5a7a8a" }}>← กลับ</button>
+          <div>
+            <div style={{ fontFamily:"'Oswald'", fontSize:15, letterSpacing:2, color:"#FF6B35" }}>📖 บทเรียนคณิตศาสตร์</div>
+            <div style={{ fontSize:10, color:"#2e4050" }}>จากโจทย์ที่เคยทำ ({reviews.length} ข้อ)</div>
+          </div>
+        </div>
+
+        {reviewQ !== null ? (
+          /* Detail view */
+          <div style={{ padding:"16px" }}>
+            <button onClick={() => setReviewQ(null)} style={{ background:"#111a24", borderRadius:8, padding:"6px 12px", fontSize:12, color:"#5a7a8a", marginBottom:12 }}>← รายการ</button>
+            <div style={{ background:"#0c1319", border:"1px solid #141e2a", borderRadius:14, padding:"18px" }}>
+              <div style={{ display:"flex", gap:8, marginBottom:12, flexWrap:"wrap" }}>
+                <Tag color={DIFF[reviews[reviewQ].difficulty]?.c||"#888"}>{DIFF[reviews[reviewQ].difficulty]?.label||"—"}</Tag>
+                {reviews[reviewQ].topic && <Tag color="#6a8aaa">📌 {reviews[reviewQ].topic}</Tag>}
+                <Tag color={reviews[reviewQ].correct?"#3DD9C5":"#FF6B6B"}>{reviews[reviewQ].correct?"✓ ถูก":"✗ ผิด"}</Tag>
+                <Tag color="#5a7a8a">{reviews[reviewQ].date}</Tag>
+              </div>
+              <div style={{ fontSize:15, color:"#cddae6", lineHeight:1.9, marginBottom:16, fontWeight:500 }}>{reviews[reviewQ].question}</div>
+              {/* Show options */}
+              {reviews[reviewQ].options && reviews[reviewQ].options.map(opt => {
+                const lt = opt.charAt(0);
+                const isC = lt === reviews[reviewQ].answer;
+                const isYours = lt === reviews[reviewQ].yourAnswer;
+                return (
+                  <div key={lt} style={{ background: isC ? "#082018" : "#0a1018", border:`1px solid ${isC?"#3DD9C540":"#141e2a"}`, borderRadius:9, padding:"10px 12px", marginBottom:7, display:"flex", gap:9, alignItems:"center" }}>
+                    <span style={{ width:24, height:24, borderRadius:6, background:isC?"#3DD9C5":"#1a2530", color:"#fff", display:"flex", alignItems:"center", justifyContent:"center", fontWeight:700, fontSize:11, flexShrink:0 }}>{lt}</span>
+                    <span style={{ flex:1, fontSize:13, color:isC?"#3DD9C5":"#6a8a9a" }}>{opt.slice(3)}</span>
+                    {isC && <span style={{ color:"#3DD9C5", fontSize:12 }}>✓ เฉลย</span>}
+                    {isYours && !isC && <span style={{ color:"#FF6B6B", fontSize:12 }}>← คุณตอบ</span>}
+                  </div>
+                );
+              })}
+              <div style={{ marginTop:12 }}>
+                <MathExplanation text={reviews[reviewQ].explanation} topic={reviews[reviewQ].topic} />
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* List view */
+          <div style={{ padding:"16px" }}>
+            {/* Group by topic */}
+            {Object.entries(
+              reviews.reduce((acc, q, i) => {
+                const t = q.topic || "ทั่วไป";
+                if (!acc[t]) acc[t] = [];
+                acc[t].push({ ...q, idx: i });
+                return acc;
+              }, {})
+            ).map(([topic, items]) => (
+              <div key={topic}>
+                <Sec>{topic}</Sec>
+                <div style={{ display:"flex", flexDirection:"column", gap:7 }}>
+                  {items.map(item => (
+                    <div key={item.idx} className="hvr" onClick={() => setReviewQ(item.idx)}
+                      style={{ background:"#0c1319", border:`1px solid ${item.correct?"#3DD9C520":"#FF6B6B20"}`, borderLeft:`3px solid ${item.correct?"#3DD9C5":"#FF6B6B"}`, borderRadius:11, padding:"11px 13px", cursor:"pointer" }}>
+                      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-start", gap:10 }}>
+                        <div style={{ fontSize:12, color:"#7a9aaa", lineHeight:1.7, flex:1 }}>{item.question.slice(0,80)}{item.question.length>80?"…":""}</div>
+                        <div style={{ display:"flex", flexDirection:"column", alignItems:"flex-end", gap:4, flexShrink:0 }}>
+                          <span style={{ color:item.correct?"#3DD9C5":"#FF6B6B", fontSize:12 }}>{item.correct?"✓":"✗"}</span>
+                          <span style={{ fontSize:9, color:"#2e4050" }}>{item.date}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return null;
+}
+
+/* ── Math Explanation Component ─────────────────────────────────────────── */
+function MathExplanation({ text, topic, compact }) {
+  if (!text) return null;
+  const lines = text.split("\n").filter(Boolean);
+  const sections = [];
+  let cur = null;
+  lines.forEach(line => {
+    if (line.startsWith("วิธีหลัก:") || line.startsWith("วิธีลัด:") || line.startsWith("แนวคิดทางเลือก:") || line.startsWith("ออกสอบบ่อย:") || line.startsWith("รูปแบบที่มักออก:") || line.startsWith("หัวข้อ:") || line.startsWith("คำอธิบาย:")) {
+      if (cur) sections.push(cur);
+      const colon = line.indexOf(":");
+      cur = { label: line.slice(0,colon), body: line.slice(colon+1).trim() };
+    } else if (cur) {
+      cur.body += "\n" + line;
+    } else {
+      sections.push({ label:"", body: line });
+    }
+  });
+  if (cur) sections.push(cur);
+
+  const icons = { "วิธีหลัก":"📐","วิธีลัด":"⚡","แนวคิดทางเลือก":"🔄","ออกสอบบ่อย":"📊","รูปแบบที่มักออก":"📋","หัวข้อ":"📌","คำอธิบาย":"💡","":"💡" };
+  const colors = { "วิธีหลัก":"#3DD9C5","วิธีลัด":"#FFB347","แนวคิดทางเลือก":"#74B9FF","ออกสอบบ่อย":"#98E8C1","รูปแบบที่มักออก":"#FDA7DF","หัวข้อ":"#FF6B35","คำอธิบาย":"#3DD9C5","":"#3DD9C5" };
+
+  if (compact) {
+    // Show only key info in compact mode
+    const main = sections.find(s => s.label==="วิธีหลัก" || s.label==="คำอธิบาย" || s.label==="");
+    const freq = sections.find(s => s.label==="ออกสอบบ่อย");
+    return (
+      <div style={{ fontSize:11, color:"#5a7a8a", lineHeight:1.7 }}>
+        {main && <div>{main.body.slice(0,120)}{main.body.length>120?"…":""}</div>}
+        {freq && <div style={{ color:"#98E8C1", marginTop:4 }}>📊 {freq.body}</div>}
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <div style={{ fontSize:11, color:"#FF6B35", fontWeight:700, marginBottom:8 }}>🔢 เฉลยคณิตศาสตร์ — วิธีการหลากหลาย</div>
+      {sections.map((sec, i) => sec.body && (
+        <div key={i} style={{ marginBottom:10 }}>
+          {sec.label && (
+            <div style={{ fontSize:11, fontWeight:700, color:colors[sec.label]||"#3DD9C5", marginBottom:4 }}>
+              {icons[sec.label]||"•"} {sec.label}
+            </div>
+          )}
+          <div style={{ fontSize:12, color:"#7a9aaa", lineHeight:1.9, whiteSpace:"pre-wrap", paddingLeft: sec.label ? 16 : 0 }}>{sec.body}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
